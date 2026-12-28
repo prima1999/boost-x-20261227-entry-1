@@ -1,76 +1,97 @@
-import { readFileSync } from "node:fs";
+// Validator for the Boost X 20261227 entry.
+// Runs with no arguments by reading POSTS.json beside this file.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-// Validator for the Boost X daily entry dated 27 December 2026.
-// The input file stores four quote post URLs inside one JSON object.
-// The output report is deterministic for a fixed input file.
-
-const EXPECTED_COUNT = 4;
 const ACCOUNT_HANDLE = "@patriagiwa";
-const POST_PATTERN = /^https:\/\/x\.com\/patriagiwa\/status\/(\d+)$/;
+const EXPECTED_POST_URLS = [
+  "https://x.com/patriagiwa/status/2137583700556873972",
+  "https://x.com/patriagiwa/status/2137583850238939646",
+  "https://x.com/patriagiwa/status/2137583989338898787",
+  "https://x.com/patriagiwa/status/2137584139721470357",
+];
+const POST_URL_PATTERN = /^https:\/\/x\.com\/patriagiwa\/status\/(\d+)$/;
 
-function fail(message: string): never {
-  throw new Error(message);
+function failValidation(reason) {
+  console.error(`validation failed: ${reason}`);
+  process.exit(1);
 }
 
-function loadPosts(path: string): string[] {
-  const raw: string = readFileSync(path, "utf8");
-  const parsed: unknown = JSON.parse(raw);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    fail("POSTS.json must hold one JSON object with a posts field");
-  }
-  const record = parsed as Record<string, unknown>;
-  const posts: unknown = record.posts;
-  if (!Array.isArray(posts)) {
-    fail("the posts field of POSTS.json must be an array of URLs");
-  }
-  const urls: string[] = [];
-  for (const item of posts) {
-    if (typeof item !== "string") {
-      fail("every entry in posts must be a string URL");
+function urlFromPostEntry(entry) {
+  if (typeof entry === "string") return entry;
+  if (entry !== null && typeof entry === "object") {
+    for (const field of ["url", "href", "link", "postUrl"]) {
+      if (typeof entry[field] === "string") return entry[field];
     }
-    urls.push(item);
   }
-  return urls;
+  return null;
 }
 
-function validatePosts(urls: string[]): string[] {
-  if (urls.length !== EXPECTED_COUNT) {
-    fail(`expected ${EXPECTED_COUNT} quote post URLs, found ${urls.length}`);
-  }
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const url of urls) {
-    const match = POST_PATTERN.exec(url);
-    if (match === null) {
-      fail(`invalid quote post URL: ${url}`);
-    }
-    const id: string = match[1];
-    if (seen.has(id)) {
-      fail(`duplicate quote post id: ${id}`);
-    }
-    seen.add(id);
-    ids.push(id);
-  }
-  return ids;
+const scriptDirectory = dirname(fileURLToPath(import.meta.url));
+const dataFilePath = process.argv[2]
+  ? resolve(process.cwd(), process.argv[2])
+  : join(scriptDirectory, "POSTS.json");
+
+let rawText;
+try {
+  rawText = readFileSync(dataFilePath, "utf8");
+} catch (readError) {
+  failValidation(`cannot read data file ${dataFilePath}: ${readError.message}`);
 }
 
-function renderReport(urls: string[], ids: string[]): string {
-  const lines: string[] = [];
-  lines.push("Boost X daily 20261227 - validated quote posts");
-  lines.push(`quote post count: ${urls.length}`);
-  for (let index = 0; index < urls.length; index += 1) {
-    lines.push(`${index + 1}. ${urls[index]} (post id ${ids[index]})`);
+let parsedData;
+try {
+  parsedData = JSON.parse(rawText);
+} catch (parseError) {
+  failValidation(`data file is not valid JSON: ${parseError.message}`);
+}
+
+if (parsedData === null || typeof parsedData !== "object" || Array.isArray(parsedData)) {
+  failValidation("data must be an object with a posts array, not a bare array");
+}
+if (!Array.isArray(parsedData.posts)) {
+  failValidation("data.posts must be an array of post entries");
+}
+
+const foundUrls = parsedData.posts.map(urlFromPostEntry);
+if (foundUrls.length !== 4) {
+  failValidation(`expected exactly 4 posts, found ${foundUrls.length}`);
+}
+for (const candidateUrl of foundUrls) {
+  if (candidateUrl === null || !POST_URL_PATTERN.test(candidateUrl)) {
+    failValidation(`post URL has an unexpected shape: ${String(candidateUrl)}`);
   }
-  lines.push(`posting account: ${ACCOUNT_HANDLE}`);
-  lines.push("validation status: every quote post URL passed");
-  return lines.join("\n") + "\n";
+}
+if (new Set(foundUrls).size !== foundUrls.length) {
+  failValidation("the four post URLs must all be unique");
+}
+for (const expectedUrl of EXPECTED_POST_URLS) {
+  if (!foundUrls.includes(expectedUrl)) {
+    failValidation(`missing expected post URL: ${expectedUrl}`);
+  }
 }
 
-function main(): void {
-  const path: string = process.argv[2] ?? "POSTS.json";
-  const urls: string[] = loadPosts(path);
-  const ids: string[] = validatePosts(urls);
-  process.stdout.write(renderReport(urls, ids));
-}
+const reportLines = [
+  "Boost X 20261227 validation",
+  `account: ${ACCOUNT_HANDLE}`,
+  `count: ${EXPECTED_POST_URLS.length}`,
+];
+EXPECTED_POST_URLS.forEach((postUrl, position) => {
+  const numericPostId = POST_URL_PATTERN.exec(postUrl)[1];
+  reportLines.push(`post ${position + 1}: ${postUrl} (id: ${numericPostId})`);
+});
+reportLines.push("status: validation passed");
 
-main();
+const reportText = `${reportLines.join("\n")}\n`;
+process.stdout.write(reportText);
+
+const outputDirectory = process.env.MAKEFUN_OUTPUT_DIR;
+if (outputDirectory) {
+  try {
+    mkdirSync(outputDirectory, { recursive: true });
+    writeFileSync(join(outputDirectory, "output.txt"), reportText, "utf8");
+  } catch {
+    // A failed side write never overrides the stdout result.
+  }
+}
